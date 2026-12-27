@@ -1,0 +1,38 @@
+{
+  "name": "kodradev-opencode-tmux-ssh",
+  "version": "0.1.0",
+  "description": "Run remote commands from OpenCode inside a persistent tmux shell you can watch live",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "ssh",
+    "tmux"
+  ],
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.5.0 <3"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.5.1",
+    "@types/node": "^24.3.0",
+    "typescript": "^5.8.2"
+  }
+}
