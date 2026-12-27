@@ -44,6 +44,8 @@ export function runRemote(options: {
   args: readonly string[]
   timeoutMs: number
   signal?: AbortSignal
+  /** Called as soon as the host decides about the viewer, before the command runs. */
+  onViewer?: (state: string) => void
 }): Promise<RemoteResult> {
   for (const arg of options.args) {
     if (!/^[A-Za-z0-9+/=_-]+$/.test(arg)) throw new RemoteError(`Unsafe remote argument: ${arg}`)
@@ -72,8 +74,10 @@ function execSsh(options: {
   stdin: string
   timeoutMs: number
   signal?: AbortSignal
+  onViewer?: (state: string) => void
 }): Promise<RemoteResult> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) return reject(new RemoteError("Cancelled"))
     const child = spawn(
       options.ssh,
       [
@@ -112,9 +116,17 @@ function execSsh(options: {
       child.kill()
       finish(new RemoteError(`SSH to ${options.target.destination} did not answer within ${Math.round(options.timeoutMs / 1000)}s`), null)
     }, options.timeoutMs)
-    if (options.signal?.aborted) return abort()
     options.signal?.addEventListener("abort", abort, { once: true })
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk))
+    let head: string | undefined = options.onViewer ? "" : undefined
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout.push(chunk)
+      if (head === undefined) return
+      head += chunk.toString("latin1")
+      const viewer = /^VIEWER=([a-z]+)\r?\n/m.exec(head)?.[1]
+      if (!viewer) return
+      head = undefined
+      options.onViewer?.(viewer)
+    })
     child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk))
     child.on("error", (error) => finish(new RemoteError(`Cannot start ${options.ssh}: ${error.message}`), null))
     child.on("close", (code) => finish(undefined, code))
@@ -123,27 +135,41 @@ function execSsh(options: {
   })
 }
 
-/** Opens a local terminal window attached to the remote tmux session, without waiting for it. */
-export function openViewer(ssh: string, target: SshTarget, session: string): string {
-  const attach = [ssh, "-t", ...target.options, target.destination, "tmux", "-L", "opencode", "attach", "-t", `=${session}`]
-  const title = `opencode ${target.destination} ${session}`
-  const launch = (command: string, args: string[]) => {
-    const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: false })
-    child.on("error", () => {})
-    child.unref()
-  }
+/** Windows Terminal window that holds every viewer, apart from the user's own tabs. */
+const VIEWER_WINDOW = "opencode-ssh"
+
+/**
+ * Opens a local terminal attached to the remote tmux session and says where, once it started.
+ * attach -d replaces any other viewer, so tabs that Windows Terminal restores from a previous
+ * run collapse into one: a detached client exits with 0 and its tab closes.
+ */
+export async function openViewer(ssh: string, target: SshTarget, session: string, title: string): Promise<string> {
+  const attach = [ssh, "-t", ...target.options, target.destination, "tmux", "-L", "opencode", "attach", "-d", "-t", `=${session}`]
+  const launch = (command: string, args: string[]) =>
+    new Promise<void>((resolve, reject) => {
+      const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: false })
+      child.on("error", reject)
+      child.on("spawn", () => resolve())
+      child.unref()
+    })
   if (process.platform === "win32") {
     const wt = join(process.env.LOCALAPPDATA ?? "", "Microsoft", "WindowsApps", "wt.exe")
-    if (existsSync(wt)) launch(wt, ["-w", "0", "new-tab", "--title", title, ...attach])
-    else launch(process.env.ComSpec ?? "cmd.exe", ["/c", "start", `"${title}"`, ...attach])
-    return "Windows Terminal"
+    if (existsSync(wt)) {
+      // wt splits its command line at semicolons, even inside an argument.
+      const command = attach.map((value) => value.replaceAll(";", "\\;"))
+      const tab = ["new-tab", "--title", title, "--suppressApplicationTitle", "--tabColor", "#5F5FAF"]
+      await launch(wt, ["-w", VIEWER_WINDOW, ...tab, ...command])
+      return `the Windows Terminal window "${VIEWER_WINDOW}", tab "${title}"`
+    }
+    await launch(process.env.ComSpec ?? "cmd.exe", ["/c", "start", `"${title}"`, ...attach])
+    return "a console window"
   }
   if (process.platform === "darwin") {
     const script = `tell application "Terminal" to do script "${attach.join(" ")}"`
-    launch("osascript", ["-e", script])
+    await launch("osascript", ["-e", script])
     return "Terminal.app"
   }
-  launch("x-terminal-emulator", ["-e", ...attach])
+  await launch("x-terminal-emulator", ["-e", ...attach])
   return "x-terminal-emulator"
 }
 

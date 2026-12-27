@@ -1,5 +1,6 @@
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, hostname } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { clip, commandOutput, plainText } from "./output.ts"
@@ -14,6 +15,15 @@ const KEY = /^[A-Za-z0-9-]{1,16}$/
 const MAX_REMOTE_BYTES = 512 * 1024
 const DEFAULT_TIMEOUT = 60
 const MAX_TIMEOUT = 3600
+/** Extra time for SSH, the host's lock and a viewer that is attaching. */
+const RUN_GRACE = 90
+const GIT_HOST = /^(ssh\.)?(github\.com|gitlab\.com|bitbucket\.org|dev\.azure\.com|codeberg\.org)$/i
+
+/**
+ * Identifies this OpenCode process to the host, which opens one viewer per session and process.
+ * OpenCode loads the plugin once per location, so state kept in setup() would not be shared.
+ */
+const VIEWER_TOKEN = createHash("sha256").update(`${hostname()}:${process.pid}`).digest("hex").slice(0, 16)
 
 interface Settings {
   ssh: string
@@ -92,11 +102,15 @@ function readProfilesFile(value: string): Map<string, SshTarget> {
   return new Map(Object.entries(profiles).map(([name, profile]) => [name, readTarget(name, profile, "profiles")]))
 }
 
-/** Every concrete Host alias of the local OpenSSH config; ssh applies its User, Port and IdentityFile. */
+/**
+ * Every concrete Host alias of the local OpenSSH config; ssh applies its User, Port and IdentityFile.
+ * Git remotes are left out: they give no shell. An inline host can still add one.
+ */
 function readSshConfigHosts(path: string | undefined): Map<string, SshTarget> {
   const hosts = new Map<string, SshTarget>()
   for (const entry of readSshConfig(path)) {
     if (!HOST.test(entry.alias)) continue
+    if (entry.user === "git" || GIT_HOST.test(entry.hostname ?? entry.alias)) continue
     const summary = `${entry.user ?? "(default user)"}@${entry.hostname ?? entry.alias}:${entry.port ?? 22}`
     hosts.set(entry.alias, aliasTarget(entry.alias, "ssh-config", summary))
   }
@@ -196,7 +210,6 @@ export default Plugin.define({
   id: "kodradev.tmux-ssh",
   async setup(ctx) {
     const settings = readSettings(ctx.options as Record<string, unknown>)
-    const viewers = new Set<string>()
     const queues = new Map<string, Promise<unknown>>()
 
     // One remote call at a time per session: the pane is a single shared shell.
@@ -241,8 +254,21 @@ export default Plugin.define({
       return { host, destination, name, tmux: `oc-${name}`, key: `${destination.id}/${name}` }
     }
 
-    const remote = async (target: SshTarget, args: string[], timeoutMs: number, signal: AbortSignal | undefined): Promise<RemoteResult> => {
-      const result = await runRemote({ ssh: settings.ssh, target, args, timeoutMs, ...(signal ? { signal } : {}) })
+    const remote = async (
+      target: SshTarget,
+      args: string[],
+      timeoutMs: number,
+      signal: AbortSignal | undefined,
+      onViewer?: (state: string) => void,
+    ): Promise<RemoteResult> => {
+      const result = await runRemote({
+        ssh: settings.ssh,
+        target,
+        args,
+        timeoutMs,
+        ...(signal ? { signal } : {}),
+        ...(onViewer ? { onViewer } : {}),
+      })
       const error = result.fields.get("ERROR")
       if (error) throw new RemoteError(error)
       if (!result.fields.has("STATE")) {
@@ -252,17 +278,26 @@ export default Plugin.define({
       return result
     }
 
-    const viewerNote = (target: SshTarget, tmux: string, force: boolean | undefined): string => {
-      const key = `${target.id}/${tmux}`
-      const open = force ?? (settings.viewer && !viewers.has(key))
-      if (!open) return ""
-      viewers.add(key)
-      try {
-        const where = openViewer(settings.ssh, target, tmux)
-        return `Opened a live view in ${where}.`
-      } catch (error) {
-        return `Could not open a live view: ${error instanceof Error ? error.message : String(error)}.`
+    // The host decides whether a viewer is needed; this side only launches it.
+    const viewerLauncher = (host: string, target: SshTarget, name: string, tmux: string) => {
+      let opened: Promise<string> | undefined
+      return {
+        onViewer: (state: string) => {
+          if (state !== "open") return
+          opened = openViewer(settings.ssh, target, tmux, `${host} · ${name}`).then(
+            (where) => `Opened a live view in ${where}.`,
+            (error: unknown) => `Could not open a live view: ${error instanceof Error ? error.message : String(error)}.`,
+          )
+        },
+        note: async () => (await opened) ?? "",
       }
+    }
+
+    const viewerState = (state: string | undefined): string => {
+      if (state === "attached") return "The live view is already open."
+      if (state === "pending") return "The live view is opening."
+      if (state === "closed") return "The user closed the live view. Reopen it with viewer: true only if they ask."
+      return ""
     }
 
     const ask = async (
@@ -292,10 +327,11 @@ export default Plugin.define({
       const body = clip(parsed.output, settings.outputLimit)
       const lines: string[] = []
       if (state === "done") lines.push(`exit ${parsed.exitCode ?? "?"}`)
+      else if (state === "ended") lines.push("the shell itself ended, so there is no exit code. The next tmux_ssh_run starts a new one (cwd and env are lost).")
       else lines.push(`still running after ${timeout ?? "?"}s (foreground: ${foreground}). Use tmux_ssh_wait, tmux_ssh_screen, or tmux_ssh_keys.`)
       if (!parsed.exact) lines.push("note: command start marker not found; output may include the prompt")
       if (tail !== undefined || body.clipped > 0) lines.push("note: output truncated; redirect to a file and read parts of it if you need everything")
-      lines.push(`viewer: ${attachCommand(target, tmux)}`)
+      if (state !== "ended") lines.push(`viewer: ${attachCommand(target, tmux)}`)
       return `${lines.join("\n")}\n\n${body.text || "(no output)"}`
     }
 
@@ -388,12 +424,12 @@ export default Plugin.define({
       editor.add({
         name: "tmux_ssh_open",
         description:
-          "Open (or reuse) the persistent, user-visible tmux shell on a host and open a live viewer window for the user. Call before tmux_ssh_run on a host. Returns the attach command for the user.",
+          "Open (or reuse) the persistent, user-visible tmux shell on a host and its live view for the user. Not needed before tmux_ssh_run, which does the same. Returns the attach command for the user.",
         input: {
           type: "object",
           properties: {
             ...target,
-            viewer: { type: "boolean", description: "Open a local terminal window attached to the session. Default: only the first time." },
+            viewer: { type: "boolean", description: "true: reopen the live view if nobody is watching (only when the user asks). false: never open it. Default: open it once." },
           },
           additionalProperties: false,
         },
@@ -401,10 +437,13 @@ export default Plugin.define({
         execute: async (raw, toolContext) => {
           const values = input(raw)
           const { host, destination, name, tmux, key } = resolveTarget(values)
-          const force = values.viewer === undefined ? undefined : values.viewer === true
-          const result = await serialize(key, () => remote(destination, ["open", name], 30_000, toolContext.signal))
+          const want = values.viewer === true ? "force" : values.viewer === false || !settings.viewer ? "none" : "auto"
+          const viewer = viewerLauncher(host, destination, name, tmux)
+          const result = await serialize(key, () =>
+            remote(destination, ["open", name, want, VIEWER_TOKEN], 60_000, toolContext.signal, viewer.onViewer),
+          )
           const created = result.fields.get("CREATED") === "1"
-          const note = viewerNote(destination, tmux, force)
+          const note = (await viewer.note()) || viewerState(result.fields.get("VIEWER"))
           return {
             content: [
               `${created ? "Created" : "Reusing"} tmux session ${tmux} on ${host} (foreground: ${result.fields.get("FOREGROUND") ?? "?"}).`,
@@ -438,15 +477,27 @@ export default Plugin.define({
           const timeout = integer(values, "timeoutSeconds", DEFAULT_TIMEOUT, 0, MAX_TIMEOUT)
           await ask(toolContext, host, command)
           await toolContext.progress?.({ status: `${host}: ${command.split("\n")[0]}` })
-          const result = await serialize(key, () =>
-            remote(destination, ["run", name, encode(command), String(timeout), String(MAX_REMOTE_BYTES)], (timeout + 45) * 1000, toolContext.signal),
-          )
-          if (result.fields.get("STATE") === "busy") {
-            return {
-              content: `The shell on ${host} is busy running ${result.fields.get("FOREGROUND") ?? "a program"}; nothing was sent. Use tmux_ssh_wait, tmux_ssh_screen, or tmux_ssh_keys (e.g. C-c).`,
+          const viewer = viewerLauncher(host, destination, name, tmux)
+          const id = randomBytes(8).toString("hex")
+          const signal = toolContext.signal
+          const result = await serialize(key, async () => {
+            if (signal?.aborted) throw new RemoteError("Cancelled")
+            const args = ["run", name, encode(command), String(timeout), String(MAX_REMOTE_BYTES), settings.viewer ? "auto" : "none", VIEWER_TOKEN, id]
+            try {
+              return await remote(destination, args, (timeout + RUN_GRACE) * 1000, signal, viewer.onViewer)
+            } catch (error) {
+              // Closing SSH does not stop the command: it belongs to tmux. Interrupt this run only.
+              if (signal?.aborted) await remote(destination, ["cancel", name, id], 30_000, undefined).catch(() => {})
+              throw error
             }
+          })
+          const state = result.fields.get("STATE")
+          if (state === "cancelled") throw new RemoteError("Cancelled")
+          const note = await viewer.note()
+          if (state === "busy") {
+            const busy = `The shell on ${host} is busy (foreground: ${result.fields.get("FOREGROUND") ?? "?"}); nothing was sent. Use tmux_ssh_wait, tmux_ssh_screen, or tmux_ssh_keys (e.g. C-c), or pass another session to work in parallel. If the screen shows a free prompt, something replaced PROMPT_COMMAND: ask the user before tmux_ssh_close.`
+            return { content: note ? `${note}\n${busy}` : busy }
           }
-          const note = viewerNote(destination, tmux, undefined)
           return { content: note ? `${note}\n${report(result, destination, tmux, timeout)}` : report(result, destination, tmux, timeout) }
         },
       })
@@ -541,7 +592,6 @@ export default Plugin.define({
           const { host, destination, name, tmux, key } = resolveTarget(values)
           await ask(toolContext, host, `close ${tmux}`)
           await serialize(key, () => remote(destination, ["close", name], 30_000, toolContext.signal))
-          viewers.delete(`${destination.id}/${tmux}`)
           return { content: `Closed ${tmux} on ${host}.` }
         },
       })
