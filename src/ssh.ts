@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 // Read on every call so edits to remote.sh apply without reloading the plugin.
@@ -141,27 +141,38 @@ const VIEWER_WINDOW = "opencode-ssh"
 /**
  * Opens a local terminal attached to the remote tmux session and says where, once it started.
  * attach -d replaces any other viewer, so tabs that Windows Terminal restores from a previous
- * run collapse into one: a detached client exits with 0 and its tab closes.
+ * run collapse into one: a detached client exits with 0 and its tab closes. tmux -u keeps
+ * UTF-8 output readable when the login has no locale.
  */
 export async function openViewer(ssh: string, target: SshTarget, session: string, title: string): Promise<string> {
-  const attach = [ssh, "-t", ...target.options, target.destination, "tmux", "-L", "opencode", "attach", "-d", "-t", `=${session}`]
-  const launch = (command: string, args: string[]) =>
+  const attach = [ssh, "-t", ...target.options, target.destination, "tmux", "-u", "-L", "opencode", "attach", "-d", "-t", `=${session}`]
+  const launch = (command: string, args: string[], verbatim = false) =>
     new Promise<void>((resolve, reject) => {
-      const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: false })
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+        windowsVerbatimArguments: verbatim,
+        // Windows terminals keep the inherited TERM, and tmux refuses to attach with values such as dumb.
+        env: process.platform === "win32" ? { ...process.env, TERM: "xterm-256color" } : process.env,
+      })
       child.on("error", reject)
       child.on("spawn", () => resolve())
       child.unref()
     })
   if (process.platform === "win32") {
     const wt = join(process.env.LOCALAPPDATA ?? "", "Microsoft", "WindowsApps", "wt.exe")
-    if (existsSync(wt)) {
+    // wt.exe is an app execution alias: existsSync follows it and fails with EACCES in Node.
+    if (lstatSync(wt, { throwIfNoEntry: false })) {
       // wt splits its command line at semicolons, even inside an argument.
       const command = attach.map((value) => value.replaceAll(";", "\\;"))
       const tab = ["new-tab", "--title", title, "--suppressApplicationTitle", "--tabColor", "#5F5FAF"]
       await launch(wt, ["-w", VIEWER_WINDOW, ...tab, ...command])
       return `the Windows Terminal window "${VIEWER_WINDOW}", tab "${title}"`
     }
-    await launch(process.env.ComSpec ?? "cmd.exe", ["/c", "start", `"${title}"`, ...attach])
+    // start takes its first quoted argument as the title, so the quotes must reach cmd unescaped.
+    const command = attach.map((value) => (/[\s&()^;,=]/.test(value) ? `"${value}"` : value)).join(" ")
+    await launch(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"start "${title}" ${command}"`], true)
     return "a console window"
   }
   if (process.platform === "darwin") {
@@ -175,5 +186,5 @@ export async function openViewer(ssh: string, target: SshTarget, session: string
 
 export function attachCommand(target: SshTarget, session: string): string {
   const quote = (value: string) => (/[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value)
-  return ["ssh", "-t", ...target.options.map(quote), target.destination, "tmux", "-L", "opencode", "attach", "-t", session].join(" ")
+  return ["ssh", "-t", ...target.options.map(quote), target.destination, "tmux", "-u", "-L", "opencode", "attach", "-t", session].join(" ")
 }
