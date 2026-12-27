@@ -4,6 +4,14 @@
   "description": "Run remote commands from OpenCode inside a persistent tmux shell you can watch live",
   "license": "MIT",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KodraDev/opencode-tmux-ssh.git"
+  },
+  "homepage": "https://github.com/KodraDev/opencode-tmux-ssh#readme",
+  "bugs": {
+    "url": "https://github.com/KodraDev/opencode-tmux-ssh/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@11.9.0",
   "engines": {
