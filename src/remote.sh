@@ -109,7 +109,7 @@ ensure() {
     write_rc
     : >"$LOG"
     : >"$STATUS"
-    rm -f "$D/run_offset" "$D/run_before" "$D/run_id" "$D/viewer_at" "$D/viewer_seen"
+    rm -f "$D/run_offset" "$D/run_before" "$D/run_id" "$D/viewer_at"
     tm new-session -d -s "$S" -x 200 -y 50 "exec env BLESH_DISABLE=1 bash --rcfile '$D/rc' -i" ||
       fail "cannot start tmux session $S"
     tm set-option -t "$S" history-limit 50000 >/dev/null
@@ -149,16 +149,15 @@ clients() { echo $(($(tm list-clients -t "=$S" 2>/dev/null | wc -l))); }
 
 # Decides whether the caller should open a viewer. Deciding here, under the lock,
 # gives one answer to every OpenCode process and SSH alias.
-#   want:  auto (once per OpenCode process), force (whenever nobody watches), none
-#   token: identifies the OpenCode process
+#   want: auto (nobody watches and none is opening), force (nobody watches), none
 claim_viewer() {
-  local want=$1 token=$2 now at
+  local want=$1 now at
   if [ "$want" = none ]; then
     echo "VIEWER=none"
     return
   fi
   if [ "$(clients)" -gt 0 ]; then
-    echo "$token" >>"$D/viewer_seen"
+    rm -f "$D/viewer_at"
     echo "VIEWER=attached"
     return
   fi
@@ -168,13 +167,7 @@ claim_viewer() {
     echo "VIEWER=pending"
     return
   fi
-  # The user closed the one this process opened: respect that.
-  if [ "$want" = auto ] && grep -qxF -- "$token" "$D/viewer_seen" 2>/dev/null; then
-    echo "VIEWER=closed"
-    return
-  fi
   echo "$now" >"$D/viewer_at"
-  echo "$token" >>"$D/viewer_seen"
   echo "VIEWER=open"
   OPENING=1
 }
@@ -183,6 +176,8 @@ claim_viewer() {
 await_viewer() {
   for _ in $(seq 1 30); do
     if [ "$(clients)" -gt 0 ]; then
+      # It is no longer opening: if the user closes it now, the next command reopens it.
+      rm -f "$D/viewer_at"
       sleep 0.3
       return
     fi
@@ -240,12 +235,12 @@ leave_copy_mode() {
 }
 
 run_cmd() {
-  local cmd=${1:?command} timeout=${2:?timeout} max=${3:?max} want=${4:?viewer} token=${5:?token} id=${6:?run id}
+  local cmd=${1:?command} timeout=${2:?timeout} max=${3:?max} want=${4:?viewer} id=${5:?run id}
   local size before
   OPENING=0
   lock
   ensure
-  claim_viewer "$want" "$token"
+  claim_viewer "$want"
   if [ "$OPENING" = 1 ]; then
     unlock
     await_viewer
@@ -339,10 +334,10 @@ keys_in() {
 }
 
 open_s() {
-  local want=${1:?viewer} token=${2:?token}
+  local want=${1:?viewer}
   lock
   ensure
-  claim_viewer "$want" "$token"
+  claim_viewer "$want"
   unlock
   echo "STATE=open"
   echo "CREATED=$CREATED"

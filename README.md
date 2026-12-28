@@ -43,7 +43,7 @@ Wildcard hosts and git remotes such as `github.com` are left out. To add servers
 - **One view per session.** Several OpenCode windows, or two SSH aliases for the same account, share it.
 - **Its own window.** In Windows Terminal, views open as tabs of a window named `opencode-ssh`, titled `<host> · <session>`.
 - **You can type in it.** It is the same shell the agent uses, so wait until the status is `idle`. This is also where you enter a password when a command asks for one.
-- **Closing it is safe.** Close the tab or press **Ctrl+B**, then **D**. The session keeps running, and the view stays closed until you ask the agent to reopen it.
+- **Closing it is safe.** Close the tab or press **Ctrl+B**, then **D**. The session keeps running, and the view opens again with the agent's next command. To keep it closed, set the `viewer` option to `false`.
 
 To open it yourself from any terminal:
 
@@ -100,7 +100,7 @@ To set options, replace the package name in `plugins` with an object:
 | `hosts` | — | Extra servers: a list of SSH aliases, or names mapped to a destination or an object like the one above. |
 | `profilesFile` | — | Path to a JSON file with `{ "profiles": { "<name>": { "host", "username", "port", "privateKeyPath" } } }`. Passwords in it are ignored. |
 | `defaultHost` | — | Server to use when none was chosen with `/ssh`. |
-| `viewer` | `true` | Open the live view automatically. |
+| `viewer` | `true` | Open the live view automatically when a command runs and nobody is watching. |
 | `outputLimit` | `30000` | Maximum characters of output returned to the agent (at least 1000). |
 | `ssh` | auto | Path to the `ssh` binary. |
 

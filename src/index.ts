@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
-import { homedir, hostname } from "node:os"
+import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { clip, commandOutput, plainText } from "./output.ts"
@@ -18,12 +18,6 @@ const MAX_TIMEOUT = 3600
 /** Extra time for SSH, the host's lock and a viewer that is attaching. */
 const RUN_GRACE = 90
 const GIT_HOST = /^(ssh\.)?(github\.com|gitlab\.com|bitbucket\.org|dev\.azure\.com|codeberg\.org)$/i
-
-/**
- * Identifies this OpenCode process to the host, which opens one viewer per session and process.
- * OpenCode loads the plugin once per location, so state kept in setup() would not be shared.
- */
-const VIEWER_TOKEN = createHash("sha256").update(`${hostname()}:${process.pid}`).digest("hex").slice(0, 16)
 
 interface Settings {
   ssh: string
@@ -296,7 +290,6 @@ export default Plugin.define({
     const viewerState = (state: string | undefined): string => {
       if (state === "attached") return "The live view is already open."
       if (state === "pending") return "The live view is opening."
-      if (state === "closed") return "The user closed the live view. Reopen it with viewer: true only if they ask."
       return ""
     }
 
@@ -429,7 +422,7 @@ export default Plugin.define({
           type: "object",
           properties: {
             ...target,
-            viewer: { type: "boolean", description: "true: reopen the live view if nobody is watching (only when the user asks). false: never open it. Default: open it once." },
+            viewer: { type: "boolean", description: "false: do not open the live view. true: open it if nobody is watching, even when the viewer option is off (only when the user asks). Default: open it if nobody is watching." },
           },
           additionalProperties: false,
         },
@@ -440,7 +433,7 @@ export default Plugin.define({
           const want = values.viewer === true ? "force" : values.viewer === false || !settings.viewer ? "none" : "auto"
           const viewer = viewerLauncher(host, destination, name, tmux)
           const result = await serialize(key, () =>
-            remote(destination, ["open", name, want, VIEWER_TOKEN], 60_000, toolContext.signal, viewer.onViewer),
+            remote(destination, ["open", name, want], 60_000, toolContext.signal, viewer.onViewer),
           )
           const created = result.fields.get("CREATED") === "1"
           const note = (await viewer.note()) || viewerState(result.fields.get("VIEWER"))
@@ -482,7 +475,7 @@ export default Plugin.define({
           const signal = toolContext.signal
           const result = await serialize(key, async () => {
             if (signal?.aborted) throw new RemoteError("Cancelled")
-            const args = ["run", name, encode(command), String(timeout), String(MAX_REMOTE_BYTES), settings.viewer ? "auto" : "none", VIEWER_TOKEN, id]
+            const args = ["run", name, encode(command), String(timeout), String(MAX_REMOTE_BYTES), settings.viewer ? "auto" : "none", id]
             try {
               return await remote(destination, args, (timeout + RUN_GRACE) * 1000, signal, viewer.onViewer)
             } catch (error) {
