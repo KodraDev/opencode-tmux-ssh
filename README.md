@@ -12,26 +12,19 @@ The screenshots use a demo server and sample output.
 
 ## Quick start
 
-You need OpenCode `>=2.5.0 <3`, [pnpm](https://pnpm.io), and SSH access with a key. The server needs bash 4.4 or later and tmux.
+You need OpenCode `>=2.5.0 <3` and SSH access with a key. The server needs bash 4.4 or later and tmux.
 
-1. Clone the plugin and install its dependencies:
-
-   ```sh
-   git clone https://github.com/KodraDev/opencode-tmux-ssh.git
-   cd opencode-tmux-ssh
-   pnpm install
-   ```
-
-2. Add its absolute path to `plugins` in `~/.config/opencode/opencode.json`. Keep your other entries:
+1. Add the [npm package](https://www.npmjs.com/package/kodradev-opencode-tmux-ssh) to `plugins` in `~/.config/opencode/opencode.json`. Keep your other entries:
 
    ```jsonc
    {
      "$schema": "https://opencode.ai/config.json",
-     "plugins": ["/path/to/opencode-tmux-ssh"]
+     "plugins": ["kodradev-opencode-tmux-ssh"]
    }
    ```
 
-3. In OpenCode, run `/ssh` and choose a server. Then ask the agent for something, such as *"check the disk usage on the server"*.
+2. In OpenCode, run `/ssh` and choose a server.
+3. Ask the agent for something, such as *"check the disk usage on the server"*.
 
 The plugin asks for permission before it runs a command.
 
@@ -76,14 +69,14 @@ The working directory and environment variables persist between commands. The ag
 
 ## Configuration
 
-To set options, replace the path in `plugins` with an object:
+To set options, replace the package name in `plugins` with an object:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "/path/to/opencode-tmux-ssh",
+      "package": "kodradev-opencode-tmux-ssh",
       "options": {
         "defaultHost": "web-1",
         "hosts": {
@@ -149,13 +142,9 @@ Session output is stored on the server in `~/.cache/opencode-tmux/`, in a folder
 
 **The status bar doesn't show `running` or `idle`.** The session was created by an older version. Ask the agent to close it and open it again. This ends anything running in it.
 
-## Development
+## Contributing
 
-OpenCode loads the TypeScript source directly, so there is no build step. Check types with:
-
-```sh
-pnpm run typecheck
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, project structure, and releases.
 
 ## License
 

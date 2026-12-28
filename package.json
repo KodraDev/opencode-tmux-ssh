@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "description": "Run remote commands from OpenCode inside a persistent tmux shell you can watch live",
   "license": "MIT",
-  "private": true,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/KodraDev/opencode-tmux-ssh.git"
@@ -11,6 +10,14 @@
   "homepage": "https://github.com/KodraDev/opencode-tmux-ssh#readme",
   "bugs": {
     "url": "https://github.com/KodraDev/opencode-tmux-ssh/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": "./dist/index.js",
+      "./tui": "./dist/tui.js",
+      "./rpc": "./dist/rpc.js"
+    }
   },
   "type": "module",
   "packageManager": "pnpm@11.9.0",
@@ -23,11 +30,15 @@
     "./rpc": "./src/rpc.ts"
   },
   "files": [
-    "src",
-    "README.md"
+    "dist",
+    "README.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
   ],
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"fs.copyFileSync('src/remote.sh', 'dist/remote.sh')\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "pnpm run build"
   },
   "keywords": [
     "opencode",
